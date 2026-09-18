@@ -128,6 +128,8 @@ defmodule Potion.Runtime do
 
   @oam_mirror 0xC000
   @pad 0xC0A0
+  @previous_pad 0xC0F0
+  @pressed_edges 0xC0F1
   @flag 0xC0A1
   # The music player's own cells, in the page the kernel keeps for itself: where
   # the tune is being read from, where it started so it can loop, and how many
@@ -330,7 +332,7 @@ defmodule Potion.Runtime do
 
     init(art) ++
       vblank() ++
-      read_pad() ++
+      read_pad(Enum.any?(List.flatten(fragments), &(&1 == {:ld, :a, {:mem, @pressed_edges}}))) ++
       play_music() ++
       main_loop(length(fragments)) ++
       [{:label, :dma_source}, {:bytes, dma_bytes()}] ++
@@ -416,6 +418,7 @@ defmodule Potion.Runtime do
   @doc "The pad state cell, recomposed on every frame by the kernel."
   @spec pad() :: 0xC0A0
   def pad, do: @pad
+  def pressed_edges, do: @pressed_edges
 
   @doc "The \"frame ready\" flag: raised by the handler, consumed by the loop."
   @spec frame_flag() :: 0xC0A1
@@ -1431,15 +1434,32 @@ defmodule Potion.Runtime do
   know how to name.
   """
   @spec read_pad() :: [Assembler.element()]
-  def read_pad do
+  def read_pad(edges \\ false) do
+    history = if edges, do: [{:ld, :a, {:mem, @pad}}, {:ld, {:mem, @previous_pad}, :a}], else: []
+
+    pressed =
+      if edges,
+        do: [
+          {:ld, :b, :a},
+          {:ld, :a, {:mem, @previous_pad}},
+          {:cpl},
+          {:and, :a, :b},
+          {:ld, {:mem, @pressed_edges}, :a}
+        ],
+        else: []
+
     [{:label, :read_pad}] ++
+      history ++
       row(0x20) ++
       [{:ld, :b, :a}] ++
       row(0x10) ++
       [
         {:swap, :a},
         {:or, :a, :b},
-        {:ld, {:mem, @pad}, :a},
+        {:ld, {:mem, @pad}, :a}
+      ] ++
+      pressed ++
+      [
         # Both rows released: that is the register's resting state, and the one
         # an outside reader (the hardware reset combo, for instance) expects
         # between two frames.

@@ -651,6 +651,52 @@ defmodule Potion.Compiler do
   #
   # A literal index needs none of that: `bullets[2]` is an address the compiler
   # already knows, so it compiles into exactly what a plain cell does.
+  defp statement({:metasprite, _, [name, opts]} = ast, allocation, counter) do
+    {draw_pose(name, opts, allocation, ast), counter}
+  end
+
+  defp statement({:hide, _, [name, opts]}, allocation, counter) do
+    Potion.Sprites.options!(opts, [:slot], [:slot])
+    rows = Potion.Sprites.fetch!(allocation.poses, name, "pose")
+    slot = character_slot!(opts[:slot], rows)
+
+    code =
+      [{:xor, :a, :a}] ++
+        Enum.map(0..(length(rows) * length(hd(rows)) - 1), fn i ->
+          {:ld, {:mem, Runtime.oam_mirror() + 4 * (slot + i)}, :a}
+        end)
+
+    {code, counter}
+  end
+
+  defp statement({:animate, _, [name, opts]} = ast, allocation, counter) do
+    Potion.Sprites.options!(opts, [:slot, :x, :y, :clock, :flip], [:slot, :x, :y, :clock])
+    clip = Potion.Sprites.fetch!(allocation.animations, name, "animation")
+    duration = length(clip.frames) * clip.ticks
+
+    selection =
+      load(opts[:clock], allocation, ast) ++
+        if(clip.loop and duration < 256, do: remainder(duration), else: [])
+
+    done = label(allocation, :animation_done, counter)
+
+    {code, counter} =
+      Enum.reduce(Enum.with_index(clip.frames), {selection, counter + 1}, fn {pose, i},
+                                                                             {code, n} ->
+        next = label(allocation, :animation_next, n)
+
+        test =
+          if i == length(clip.frames) - 1,
+            do: [],
+            else: [{:cp, :a, (i + 1) * clip.ticks}, {:jp, :nc, {:label, next}}]
+
+        draw = draw_pose(pose, Keyword.delete(opts, :clock), allocation, ast)
+        {code ++ test ++ draw ++ [{:jp, {:label, done}}, {:label, next}], n + 1}
+      end)
+
+    {code ++ [{:label, done}], counter}
+  end
+
   defp statement(
          {:=, _, [{{:., _, [Access, :get]}, _, [array, index]}, expression]} = statement,
          allocation,
@@ -1684,6 +1730,51 @@ defmodule Potion.Compiler do
   # `if` with and without an `else` share one shape: `otherwise` is the end label
   # in the first case and the else label in the second, and nothing else changes.
 
+  defp condition!({:just_pressed?, meta, [key]}, otherwise, _allocation, ast, counter) do
+    bit = key!({:pressed?, meta, [key]}, ast)
+
+    {[
+       {:ld, :a, {:mem, Runtime.pressed_edges()}},
+       {:bit, bit, :a},
+       {:jp, :z, {:label, otherwise}}
+     ], counter}
+  end
+
+  defp condition!(
+         {:overlapping?, _, [x, y, w, h, ox, oy, ow, oh]},
+         otherwise,
+         allocation,
+         ast,
+         counter
+       ) do
+    # Positive byte extents; carry from an endpoint means it is beyond every byte coordinate.
+    sizes =
+      Enum.flat_map([w, h, ow, oh], fn size ->
+        case size do
+          n when is_integer(n) and n in 1..255 -> []
+          n when is_integer(n) -> raise CompileError, "rectangle dimensions must be 1..255"
+          _ -> load(size, allocation, ast) ++ [{:and, :a, :a}, {:jp, :z, {:label, otherwise}}]
+        end
+      end)
+
+    Enum.reduce([{x, ox, ow}, {ox, x, w}, {y, oy, oh}, {oy, y, h}], {sizes, counter}, fn {point,
+                                                                                          base,
+                                                                                          size},
+                                                                                         {code, n} ->
+      beyond = label(allocation, :rectangle_carry, n)
+
+      test =
+        load(base, allocation, ast) ++
+          [{:push, :af}] ++
+          load(size, allocation, ast) ++
+          [{:pop, :bc}, {:add, :a, :b}, {:jp, :c, {:label, beyond}}, {:push, :af}] ++
+          load(point, allocation, ast) ++
+          [{:pop, :bc}, {:cp, :a, :b}, {:jp, :nc, {:label, otherwise}}, {:label, beyond}]
+
+      {code ++ test, n + 1}
+    end)
+  end
+
   defp condition!({:pressed?, _, [_key]} = condition, otherwise, _allocation, statement, counter) do
     bit = key!(condition, statement)
 
@@ -1877,6 +1968,40 @@ defmodule Potion.Compiler do
   defp field(source, offset, address, allocation, statement) do
     load = sprite_value(source, offset, allocation, statement)
     load ++ [{:ld, {:mem, address}, :a}]
+  end
+
+  defp character_slot!(slot, rows) do
+    count = length(rows) * length(hd(rows))
+
+    unless is_integer(slot) and slot >= 0 and slot + count <= 40,
+      do: raise(CompileError, "metasprite OAM slots must fit within 0..39")
+
+    slot
+  end
+
+  defp draw_pose(name, opts, allocation, ast) do
+    Potion.Sprites.options!(opts, [:slot, :x, :y, :flip], [:slot, :x, :y])
+    rows = Potion.Sprites.fetch!(allocation.poses, name, "pose")
+    slot = character_slot!(opts[:slot], rows)
+    flip = flip!(opts[:flip], ast)
+    width = length(hd(rows))
+    height = length(rows)
+
+    for {row, y} <- Enum.with_index(rows), {tile, x} <- Enum.with_index(row), reduce: [] do
+      code ->
+        dx = if opts[:flip] in [:x, :both], do: width - x - 1, else: x
+        dy = if opts[:flip] in [:y, :both], do: height - y - 1, else: y
+        address = Runtime.oam_mirror() + 4 * (slot + y * width + x)
+
+        code ++
+          sprite_value(opts[:y], rem(16 + dy * 8, 256), allocation, ast) ++
+          [{:ld, {:mem, address}, :a}] ++
+          sprite_value(opts[:x], rem(8 + dx * 8, 256), allocation, ast) ++
+          [{:ld, {:mem, address + 1}, :a}] ++
+          sprite_value(tile!(tile, allocation, ast), 0, allocation, ast) ++
+          [{:ld, {:mem, address + 2}, :a}] ++
+          attribute(flip, {:mem, address + 3})
+    end
   end
 
   defp sprite_value(literal, offset, _allocation, _statement) when is_integer(literal) do

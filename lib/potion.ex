@@ -266,6 +266,8 @@ defmodule Potion do
           music: 2,
           music: 3,
           picture: 2,
+          pose: 2,
+          animation: 2,
           screen: 2
         ]
 
@@ -588,6 +590,24 @@ defmodule Potion do
     end)
   end
 
+  @doc "Declares a rectangular metasprite: `pose :hero, tiles: [[:head], [:body]]`."
+  defmacro pose(name, opts) do
+    Potion.Sprites.declare(__CALLER__.module, :pose, name, opts)
+    :ok
+  end
+
+  @doc """
+  Declares uniform-duration poses: `animation :walk, frames: [:a, :b], ticks: 8`.
+  Draw with `animate(:walk, slot: 0, x: x, y: y, clock: clock)`.
+  The caller owns the byte clock; reset it at the clip period for uninterrupted
+  loops whose period does not divide 256. `loop: false` holds the last pose.
+  Poses in one clip must have matching dimensions; total duration is at most 256.
+  """
+  defmacro animation(name, opts) do
+    Potion.Sprites.declare(__CALLER__.module, :animation, name, opts)
+    :ok
+  end
+
   @doc false
   defmacro __before_compile__(env) do
     case actors(env.module) do
@@ -644,6 +664,8 @@ defmodule Potion do
             {name, compiled_tune!(name, notation, opts, env)}
           end)
 
+        characters = Potion.Sprites.compile(env.module, art.names)
+
         fragments =
           Enum.map(actors, fn {name, allocation, behaviour, routines} ->
             allocation = %{
@@ -655,6 +677,8 @@ defmodule Potion do
                 tunes: Map.new(songs, &described/1),
                 rooms: MapSet.new(screens, fn {name, _bytes} -> name end)
             }
+
+            allocation = Map.merge(allocation, characters)
 
             fragment =
               case behaviour do
