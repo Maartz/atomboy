@@ -32,40 +32,9 @@ defmodule Mix.Tasks.Atomboy.Live do
   letters belong to the sentence — because watching the world go on around
   the value you are about to change is what a listener *is*.
 
-  ## Why this is nearly free
-
-  `Atomboy.Screen.frame/4` takes the ROM as an argument every frame, so swapping
-  a cartridge is an assignment. And the swap is safe rather than lucky: the
-  kernel is a fixed prefix of `Potion.Runtime.program/2` — init, vblank, pad,
-  main loop — and the actors come after it, so at a frame boundary the processor
-  is inside the `HALT` of a loop that has not moved. The actors may change
-  length behind it; the `CALL`s that reach them are resolved afresh in the new
-  ROM.
-
-  It is the trick GOAL played on the PlayStation, and the reason it mattered
-  there is the reason it matters here: the distance between changing a number
-  and feeling it is the whole of the work.
-
-  ## What a reload cannot carry
-
-  The cells. `variables x: 80, y: 72` is an allocation, and adding, removing or
-  reordering a line moves the addresses — the old bytes are then read under a
-  new map and mean nothing. The task notices that the layout changed and says
-  so; the game keeps running on the cartridge it had, and a restart is the
-  honest answer.
-
-  Naughty Dog had the same edge and the same answer: change a structure, reload
-  the level.
-
-  And the screen. A reload swaps the code, not what the code already did: a
-  title painted in `on_enter` stays exactly as it was painted, because the state
-  machine has already entered that state and will not enter it again. Change the
-  words of a title screen and nothing happens until the game comes back round to
-  it. What changes immediately is what is drawn or decided *every frame* — a
-  paddle's position, a speed, a threshold, an angle.
-
-  That is not a shortcoming to be fixed so much as the thing itself: the console
-  kept its state, and its state includes the picture.
+  Reloads wait for the halted actor scheduler, preserve compatible cells, rebind
+  room/music pointers and refresh the current scene's graphics. Allocation,
+  state topology, save schema, and song changes require a restart.
 
   ## When it does not compile
 
@@ -109,9 +78,8 @@ defmodule Mix.Tasks.Atomboy.Live do
     The status line shows the cells, live — `w` toggles the help back.
     """)
 
-    # The watcher's whole memory: when the file was last read, and what the cell
-    # map looked like. The second is what tells a reload apart from a reboot.
-    :persistent_term.put({__MODULE__, :seen}, {mtime(path), addresses})
+    # Keep accepted allocation metadata separate from observed file contents.
+    watch(path, module)
 
     play =
       [
@@ -131,31 +99,64 @@ defmodule Mix.Tasks.Atomboy.Live do
 
   @doc false
   def reload(path) do
-    {seen_at, seen_cells} = :persistent_term.get({__MODULE__, :seen})
-    now = mtime(path)
+    seen = :persistent_term.get({__MODULE__, :seen})
+    now = fingerprint(path, seen.resources)
 
-    if now == seen_at do
+    if now == seen.fingerprint do
       :unchanged
     else
-      :persistent_term.put({__MODULE__, :seen}, {now, seen_cells})
+      :persistent_term.put({__MODULE__, :seen}, %{seen | fingerprint: now})
 
       try do
-        {_module, rom, cells} = build!(path)
+        {module, rom, cells} = build!(path)
+        candidate = Potion.Live.metadata(module)
 
         cond do
-          cells == seen_cells ->
-            {:ok, rom}
+          cells != seen.cells ->
+            {:error, "the cells moved — #{changed(seen.cells, cells)} — restart to pick this up"}
+
+          candidate.layout != seen.metadata.layout ->
+            {:error, "actor/state layout changed — restart to pick this up"}
+
+          candidate.resource_layout != seen.metadata.resource_layout ->
+            {:error, "tile layout changed — restart to pick this up"}
+
+          candidate.save_fields != seen.metadata.save_fields ->
+            {:error, "save schema changed — restart to pick this up"}
+
+          candidate.songs != seen.metadata.songs ->
+            {:error, "music changed — restart to pick this up"}
+
+          Keyword.keys(candidate.rooms) != Keyword.keys(seen.metadata.rooms) ->
+            {:error, "room names changed — restart to pick this up"}
 
           true ->
-            :persistent_term.put({__MODULE__, :seen}, {now, cells})
-
-            {:error, "the cells moved — #{changed(seen_cells, cells)} — restart to pick this up"}
+            watch(path, module)
+            {:ok, %{rom: rom, before: seen.metadata, after: candidate}}
         end
       rescue
         error -> {:error, Exception.message(error)}
       end
     end
   end
+
+  @doc false
+  def watch(path, module) do
+    resources = module.resources()
+
+    :persistent_term.put({__MODULE__, :seen}, %{
+      fingerprint: fingerprint(path, resources),
+      resources: resources,
+      cells: module.addresses(),
+      metadata: Potion.Live.metadata(module)
+    })
+  end
+
+  defp fingerprint(path, resources),
+    do:
+      Enum.map([path | resources], fn path ->
+        {path, :erlang.md5(:erlang.term_to_binary(File.read(path)))}
+      end)
 
   # Which names came or went, for a message that says what to do rather than
   # that something is wrong. A reordering shows as neither, so the count of
@@ -171,10 +172,6 @@ defmodule Mix.Tasks.Atomboy.Live do
     end
   end
 
-  # Compiled under a fresh name each time, because a module cannot be redefined
-  # without Elixir complaining and the old one going stale under any process
-  # still holding it. The name is thrown away; only the bytes and the cells are
-  # kept.
   @doc false
   def build!(path) do
     source = File.read!(path)
@@ -185,10 +182,12 @@ defmodule Mix.Tasks.Atomboy.Live do
         _ -> raise "#{path} does not define a module"
       end
 
-    # A fresh name every time. Redefining a module makes Elixir complain and
-    # leaves the old one stale under anything still holding it; the name is
-    # thrown away, only the bytes and the cells are kept.
-    new = "#{old}_#{:erlang.unique_integer([:positive])}"
+    # One bounded module name per source module; metadata is copied before the
+    # next compilation, so no running console calls this module.
+    new = "#{old}_AtomboyLive"
+    module = Module.concat([new])
+    :code.purge(module)
+    :code.delete(module)
 
     source
     |> module_only()
@@ -215,13 +214,6 @@ defmodule Mix.Tasks.Atomboy.Live do
     case last do
       {_line, index} -> lines |> Enum.take(index + 1) |> Enum.join("\n")
       nil -> source
-    end
-  end
-
-  defp mtime(path) do
-    case File.stat(path, time: :posix) do
-      {:ok, %{mtime: mtime, size: size}} -> {mtime, size}
-      _ -> :missing
     end
   end
 

@@ -785,6 +785,21 @@ defmodule Potion do
           raise CompileError, "game code and scene resources exceed the 32 KiB cartridge capacity"
         end
 
+        live = %{
+          layout:
+            Enum.map(actors, fn {name, a, _, _} ->
+              {name,
+               Map.take(a, [:cells, :arrays, :installed, :states, :state, :entered, :count])}
+            end),
+          resource_layout: {art.names, pictures, byte_size(art.bytes)},
+          art: art.bytes,
+          variants: variants,
+          rooms: screens,
+          room_sets: room_sets,
+          songs: songs,
+          save_fields: fields
+        }
+
         quote do
           @doc """
           The complete assembler program -- the kernel, then each actor in turn.
@@ -813,6 +828,8 @@ defmodule Potion do
               battery: unquote(fields != [])
             )
           end
+
+          def live_metadata, do: unquote(Macro.escape(live))
 
           def save_fields, do: unquote(Macro.escape(fields))
 

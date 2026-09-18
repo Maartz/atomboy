@@ -302,11 +302,7 @@ defmodule Atomboy.Play do
       movie_file: Keyword.get(opts, :record),
       history: [],
       note: nil,
-      # The hot seam: a function the caller may hand in, asked every so
-      # often whether there is a newer cartridge. `Screen.frame` takes the
-      # ROM as an argument, so swapping it is an assignment -- the console
-      # keeps its RAM, its registers and its program counter, and the game
-      # changes underneath itself.
+      # Source candidates wait for Potion's halted scheduler before installation.
       reload: Keyword.get(opts, :reload),
       reload_mark: 0,
       # The watch: the game's cells by name, handed in by `atomboy.live`
@@ -420,6 +416,8 @@ defmodule Atomboy.Play do
   # whole reason this returns the old context on an error rather than stopping:
   # a typo mid-edit should cost a note in the status line, not the game state
   # that took a minute to reach.
+  defp reload(%{pending_reload: pending} = ctx) when pending != nil, do: ctx
+
   defp reload(%{reload: nil} = ctx), do: ctx
 
   defp reload(%{frame: n, reload_mark: mark} = ctx) when n - mark < 15, do: ctx
@@ -428,7 +426,7 @@ defmodule Atomboy.Play do
     ctx = %{ctx | reload_mark: ctx.frame}
 
     case ctx.reload.() do
-      {:ok, rom} -> %{ctx | rom: rom, note: {"reloaded", 90}}
+      {:ok, %{rom: _} = pending} -> Map.put(ctx, :pending_reload, pending)
       {:error, message} -> %{ctx | note: {"× " <> first_line(message), 240}}
       :unchanged -> ctx
     end
@@ -607,14 +605,21 @@ defmodule Atomboy.Play do
 
     # An unknown opcode kills the game, not the progress: the cartridge's
     # battery is written before letting the crash report fly.
-    {pixels, state, ram} =
+    {pixels, state, ram, rom, pending} =
       try do
-        Screen.frame(ctx.state, ctx.rom, ram, render?)
+        Potion.Live.frame(ctx.state, ctx.rom, ram, render?, Map.get(ctx, :pending_reload))
       rescue
         e in [Atomboy.CPU.Unimplemented, Atomboy.CPU.Derailed] ->
           Save.flush(ram, ctx.sav)
           reraise e, __STACKTRACE__
       end
+
+    ctx =
+      if Map.get(ctx, :pending_reload) && pending == nil,
+        do: %{ctx | note: {"reloaded", 90}},
+        else: ctx
+
+    ctx = ctx |> Map.put(:rom, rom) |> Map.put(:pending_reload, pending)
 
     # During turbo the audio port is closed: sound/3 discards the triggers
     # without pushing anything.

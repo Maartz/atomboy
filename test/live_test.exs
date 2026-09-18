@@ -1,15 +1,4 @@
 defmodule Atomboy.LiveTest do
-  @moduledoc """
-  The decisions a reload makes, which are the part with branches in it.
-
-  The swap itself is not tested here and cannot easily be: it happens inside
-  `Atomboy.Play`, whose terminal machinery wants a pty. It was proven by hand
-  instead — the same game played twice for forty frames, once plain and once
-  with a reload handing over a cartridge whose sprite sits at column 100 rather
-  than 40, and the dumped frames put the sprite where each cartridge said. What
-  is covered below is everything that decides *whether* to hand one over.
-  """
-
   use ExUnit.Case, async: false
 
   alias Mix.Tasks.Atomboy.Live
@@ -141,7 +130,7 @@ defmodule Atomboy.LiveTest do
 
     touch(path, String.replace(@game, "x: 40", "x: 100"))
 
-    assert {:ok, rom} = Live.reload(path)
+    assert {:ok, %{rom: rom}} = Live.reload(path)
     refute rom == before
   end
 
@@ -172,9 +161,208 @@ defmodule Atomboy.LiveTest do
     assert message =~ "halves"
   end
 
-  defp seed(path, cells) do
-    {:ok, stat} = File.stat(path, time: :posix)
-    :persistent_term.put({Live, :seen}, {{stat.mtime, stat.size}, cells})
+  defp seed(path, _cells) do
+    {module, _, _} = Live.build!(path)
+    Live.watch(path, module)
+  end
+
+  test "rejected layouts never become the baseline, including rapid same-size edits", %{
+    path: path
+  } do
+    {module, _, cells} = Live.build!(path)
+    Live.watch(path, module)
+    File.write!(path, String.replace(@game, "variables x: 40", "variables x: 40, y: 8"))
+    assert {:error, _} = Live.reload(path)
+    File.write!(path, String.replace(@game, "variables x: 40", "variables x: 40, y: 9"))
+    assert {:error, _} = Live.reload(path)
+    File.write!(path, String.replace(@game, "x: 40", "x: 41"))
+    assert {:ok, _} = Live.reload(path)
+    assert cells == module.addresses()
+  end
+
+  test "a running cartridge waits for scheduler halt and preserves listener cells", %{path: path} do
+    {module, rom, cells} = Live.build!(path)
+    Live.watch(path, module)
+    {_, state, ram} = boot(rom)
+    {:ok, ram, _} = Atomboy.Play.poke(cells, ram, "x = 77")
+
+    File.write!(
+      path,
+      String.replace(@game, "tile: 0", "tile: 0)\n        background(0, 0, tile: 1")
+    )
+
+    assert {:ok, pending} = Live.reload(path)
+    busy = %{state | halted: false, sp: 0xDFFD}
+    assert {^busy, ^ram, ^rom, ^pending} = Potion.Live.apply_pending(busy, ram, rom, pending)
+    {_, _, ram, next, left} = Potion.Live.frame(state, rom, ram, true, pending)
+    assert left == nil
+    assert next == pending.rom
+    assert ram[cells.x] == 77
+    assert ram[0xC001] == 85
+  end
+
+  test "asset-only named tileset edit refreshes rendered pixels and shifted room pointers", %{
+    path: path
+  } do
+    png_path = path <> ".png"
+    File.write!(png_path, png(255))
+    on_exit(fn -> File.rm(png_path) end)
+
+    source = """
+    defmodule LiveSceneFixture do
+      use Potion
+      tiles from: #{inspect(png_path)}, names: [:wall]
+      tileset :dark, from: #{inspect(png_path)}
+      room :entry, String.duplicate(String.duplicate("#", 20) <> "\\n", 18), tiles: %{?# => :wall}
+      room :hall, String.duplicate(String.duplicate("#", 20) <> "\\n", 18), tiles: %{?# => :wall}, tileset: :dark
+      defactor :hero do
+        variables x: 40, health: 3, installed: 0
+        every_frame do
+          if installed == 0 do
+            show(:hall)
+            installed = 1
+          end
+          sprite(0, x: x, y: 40, tile: 0)
+        end
+      end
+    end
+    """
+
+    File.write!(path, source)
+    {module, rom, cells} = Live.build!(path)
+    Live.watch(path, module)
+    {pixels, state, ram} = boot(rom)
+    assert :binary.at(pixels, 0) == 0
+    File.write!(png_path, png(0))
+    assert {:ok, pending} = Live.reload(path)
+    {_, state, ram, rom, nil} = Potion.Live.frame(state, rom, ram, true, pending)
+    {pixels, state, ram} = Atomboy.Screen.frame(state, rom, ram, true)
+    assert :binary.at(pixels, 0) == 3
+    assert ram[cells.x] == 40 and ram[cells.health] == 3
+
+    changed = String.replace(source, "use Potion", "use Potion\n persist [:health]")
+    # Save schemas cannot change under a running machine.
+    File.write!(path, changed)
+    assert {:error, _} = Live.reload(path)
+
+    File.write!(
+      path,
+      source
+      |> String.replace(
+        ~s|room :entry, String.duplicate(String.duplicate("#", 20)|,
+        ~s|room :entry, String.duplicate(String.duplicate("#", 21)|
+      )
+      |> String.replace("sprite(0", "background(1, 1, tile: 0)\n sprite(0")
+    )
+
+    assert {:ok, pending} = Live.reload(path)
+    {_, _, ram, _, nil} = Potion.Live.frame(state, rom, ram, true, pending)
+    assert ram[cells.health] == 3
+    at = Potion.Runtime.room_cell()
+    assert ram[at] + 256 * ram[at + 1] == pending.after.labels.potion_room_hall + 2
+    refute pending.before.labels.potion_room_hall == pending.after.labels.potion_room_hall
+  end
+
+  test "an actor longer than a frame cannot be swapped mid-routine", %{path: path} do
+    source = String.replace(@game, "sprite(0", String.duplicate("x = x\n", 2600) <> "sprite(0")
+    File.write!(path, source)
+    {module, rom, cells} = Live.build!(path)
+    Live.watch(path, module)
+    metadata = Potion.Live.metadata(module)
+
+    {state, ram} =
+      Enum.reduce_while(
+        1..40,
+        {Atomboy.Screen.boot_state(rom), Atomboy.Screen.boot_ram(rom)},
+        fn _, {state, ram} ->
+          {_, state, ram} = Atomboy.Screen.frame(state, rom, ram, false)
+
+          if state.sp == 0xDFFD and state.pc >= metadata.labels.actor_0,
+            do: {:halt, {state, ram}},
+            else: {:cont, {state, ram}}
+        end
+      )
+
+    refute Potion.Live.safe?(state, metadata)
+    assert state.sp == 0xDFFD
+    File.write!(path, String.replace(source, "y: 40", "y: 41"))
+    assert {:ok, pending} = Live.reload(path)
+
+    {state, ram, next, pending} =
+      Enum.reduce(1..8, {state, ram, rom, pending}, fn _, {state, ram, rom, pending} ->
+        {_, state, ram, rom, pending} = Potion.Live.frame(state, rom, ram, false, pending)
+        {state, ram, rom, pending}
+      end)
+
+    assert pending == nil
+    refute next == rom
+    assert ram[cells.x] == 40
+    assert ram[0xC000] == 57
+    assert state.sp in [0xDFFD, 0xDFFF]
+  end
+
+  test "Tide accepts a live enemy movement edit while retaining player progress", %{path: path} do
+    source =
+      File.read!("games/tide.exs")
+      |> String.replace(
+        "\"art/",
+        inspect(Path.expand("games/art")) |> String.trim_trailing("\"") |> Kernel.<>("/")
+      )
+
+    File.write!(path, source)
+    {module, rom, cells} = Live.build!(path)
+    Live.watch(path, module)
+    {_, state, ram} = boot(rom)
+
+    ram =
+      Enum.reduce(
+        [
+          mode: 1,
+          drawn_mode: 1,
+          room_id: 1,
+          room_loaded: 255,
+          x: 40,
+          health: 2,
+          sword: 1,
+          invincible: 200
+        ],
+        ram,
+        fn {name, value}, ram -> Map.put(ram, cells[name], value) end
+      )
+
+    {_, state, ram} =
+      Enum.reduce(1..8, {<<>>, state, ram}, fn _, {_, state, ram} ->
+        Atomboy.Screen.frame(state, rom, ram, true)
+      end)
+
+    changed = String.replace(source, "enemy_tick >= enemy_speed", "enemy_tick >= 1")
+    File.write!(path, changed)
+    assert {:ok, pending} = Live.reload(path)
+    {_, state, ram, next, nil} = Potion.Live.frame(state, rom, ram, true, pending)
+    assert ram[cells.x] == 40 and ram[cells.health] == 2 and ram[cells.sword] == 1
+    old_x = ram[cells.enemy_x]
+    {_, _, ram} = Atomboy.Screen.frame(state, next, ram, true)
+    assert ram[cells.enemy_x] < old_x
+  end
+
+  defp png(shade) do
+    raw = :binary.copy(<<0>> <> :binary.copy(<<shade>>, 8), 8)
+
+    <<137, 80, 78, 71, 13, 10, 26, 10>> <>
+      chunk("IHDR", <<8::32, 8::32, 8, 0, 0, 0, 0>>) <>
+      chunk("IDAT", :zlib.compress(raw)) <> chunk("IEND", <<>>)
+  end
+
+  defp chunk(type, bytes),
+    do: <<byte_size(bytes)::32>> <> type <> bytes <> <<:erlang.crc32(type <> bytes)::32>>
+
+  defp boot(rom) do
+    Enum.reduce(1..8, {<<>>, Atomboy.Screen.boot_state(rom), Atomboy.Screen.boot_ram(rom)}, fn _,
+                                                                                               {_,
+                                                                                                state,
+                                                                                                ram} ->
+      Atomboy.Screen.frame(state, rom, ram, true)
+    end)
   end
 
   # A second's worth of stat resolution is a real thing on some filesystems, so
