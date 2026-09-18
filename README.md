@@ -23,7 +23,9 @@ apart.
 - **The multiverse** — ⌘D forks the running game into four live universes,
   same buttons, different luck; listen to one, commit it, or walk it back.
 - **Potion** — a GOOL-lineage language whose surface is Elixir and whose
-  output is a real 32 KB cartridge. Six games written in it live in `games/`.
+  output is a real 32 KB cartridge. Seven games written in it live in `games/`,
+  including [Tidebound](docs/tidebound.md), a complete small adventure with
+  animated characters, combat, room resources and battery-backed progression.
 - **A native core** — the same instruction table emits a complete emulator in
   RV32 assembly, which runs under qemu and on an ESP32-C6 with a panel and a
   speaker.

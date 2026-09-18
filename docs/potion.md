@@ -98,6 +98,53 @@ to the source; `bin/play games/<name>.gb` plays it.
 | `pong.exs` | a title screen, a rally, an opponent that can lose, GAME OVER at five |
 | `tower.exs` | a platformer, upward: three storeys, a tap-or-hold jump, a flag at the top |
 | `moananas.exs` | Moananas Island — walk the island, dodge the totems, gather the pineapples |
+| `tide.exs` | [Tidebound](tidebound.md) — find a sword, defeat a guardian, unlock the sanctuary and save your journey |
+
+## Characters and progression
+
+Poses assemble hardware sprites into one character; clips choose poses using a
+clock owned by the game. Flipping a pose flips the whole character, including
+the placement of its tiles. OAM slots remain explicit so the sprite budget is
+visible at the call site.
+
+```elixir
+pose :standing, tiles: [[:head_left, :head_right], [:feet_left, :feet_right]]
+pose :walking, tiles: [[:head_left, :head_right], [:step_left, :step_right]]
+animation :walk, frames: [:standing, :walking], ticks: 8
+
+# In an actor's frame code:
+animate(:walk, slot: 0, x: x, y: y, clock: anim, flip: :x)
+hide(:standing, slot: 0)
+if just_pressed?(:a), do: attack = 12
+if overlapping?(x, y, 16, 16, enemy_x, enemy_y, 16, 16), do: health = health - 1
+```
+
+Keep a looping clip's byte clock within its period (16 ticks above).
+`loop: false` holds the final pose. Rectangles use exclusive right/bottom edges;
+touching edges do not overlap and extents do not wrap at coordinate 255.
+
+A named sheet variant uses the default sheet's tile slots. A room loads its
+variant when shown; a room without a variant restores the default sheet.
+
+```elixir
+tileset :cave, from: "art/cave.png"
+room :cellar, @map, tiles: %{?# => :wall}, tileset: :cave
+
+# At module level, select scalar variables declared by the game's actors:
+persist [:sword, :key_held, :door_open]
+
+# In frame/state/routine code:
+save_game()
+load_game()
+new_game()
+```
+
+`load_game` validates the complete record before changing any variable; a missing
+or damaged record leaves current values alone. `new_game` restores the selected
+variables' declared defaults and does not replace the battery until `save_game`.
+Persistent games emit an MBC1 RAM/battery cartridge. Ordinary games retain their
+ROM-only header. Graphical variants currently share a layout inside the 32 KiB
+cartridge; they are not ROM banking.
 
 ## The console stays hot
 

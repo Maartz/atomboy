@@ -1,0 +1,3 @@
+#!/bin/sh
+# Potion's running workshop, with the terminal reserved for the game.
+exec env ELIXIR_ERL_OPTIONS="-noinput $ELIXIR_ERL_OPTIONS" mix atomboy.live "$@"
