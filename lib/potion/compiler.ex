@@ -560,6 +560,9 @@ defmodule Potion.Compiler do
 
   defp done_label(allocation), do: :"#{allocation.prefix}_done"
 
+  @doc false
+  def initializer(allocation), do: install(%{allocation | prefix: :"#{allocation.prefix}_boot"})
+
   # The first turn: lay down the initial values, then never come back to them.
   # With no variables there is nothing to install, and the flag stays an inert
   # cell — we do not emit six bytes to keep a state nobody wants.
@@ -651,6 +654,14 @@ defmodule Potion.Compiler do
   #
   # A literal index needs none of that: `bullets[2]` is an address the compiler
   # already knows, so it compiles into exactly what a plain cell does.
+  defp statement({name, _, []}, allocation, counter)
+       when name in [:save_game, :load_game, :new_game] do
+    unless Map.get(allocation, :persistent?, false),
+      do: raise(CompileError, "#{name} requires a module-level persist declaration")
+
+    {[{:call, {:label, :"potion_#{name}"}}], counter}
+  end
+
   defp statement({:metasprite, _, [name, opts]} = ast, allocation, counter) do
     {draw_pose(name, opts, allocation, ast), counter}
   end
@@ -945,10 +956,14 @@ defmodule Potion.Compiler do
       """
     end
 
-    {[
-       {:ld, :hl, {:label, :"potion_room_#{name}"}},
-       {:call, {:label, :show_room}}
-     ], counter}
+    if Map.get(allocation, :resource_rooms?, false) do
+      {[{:call, {:label, :"potion_show_#{name}"}}], counter}
+    else
+      {[
+         {:ld, :hl, {:label, :"potion_room_#{name}"}},
+         {:call, {:label, :show_room}}
+       ], counter}
+    end
   end
 
   defp statement({:show, _, [other]} = statement, _allocation, _counter) do

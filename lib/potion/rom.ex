@@ -58,6 +58,7 @@ defmodule Potion.ROM do
 
   Options:
 
+    * `:battery` — MBC1 with 8 KiB battery RAM; ROM stays 32 KiB. Defaults to false.
     * `:title` — the name in the header, fifteen ASCII characters at most,
       upcased. Defaults to `"POTION"`.
     * `:vblank` — the name of a label in the program; vector 0x40 becomes a
@@ -67,6 +68,7 @@ defmodule Potion.ROM do
   @spec build([Assembler.element()], keyword()) :: binary()
   def build(program, opts \\ []) do
     title = opts |> Keyword.get(:title, "POTION") |> title!()
+    {cartridge, ram} = if Keyword.get(opts, :battery, false), do: {0x03, 0x02}, else: {0, 0}
     code = Assembler.assemble(program, origin: @origin)
 
     if byte_size(code) > @room do
@@ -82,7 +84,7 @@ defmodule Potion.ROM do
         <<0x00, 0xC3, @origin::16-little>> <>
         @logo <>
         title <>
-        :binary.copy(<<0x00>>, 0x14D - 0x144)
+        <<0, 0, 0, cartridge, 0, ram, 0, 0, 0>>
 
     header = body <> <<header_checksum(body)>>
     padded = header <> <<0, 0>> <> code <> :binary.copy(<<0x00>>, @room - byte_size(code))

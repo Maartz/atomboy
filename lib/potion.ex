@@ -258,6 +258,8 @@ defmodule Potion do
           variables: 1,
           every_frame: 1,
           tiles: 1,
+          tileset: 2,
+          persist: 1,
           state: 2,
           on_enter: 1,
           routine: 2,
@@ -390,6 +392,37 @@ defmodule Potion do
       names: names |> Enum.with_index() |> Map.new()
     })
 
+    :ok
+  end
+
+  @doc "Selects declared scalar actor bytes for cartridge persistence."
+  defmacro persist(names) do
+    module = __CALLER__.module
+
+    if Module.has_attribute?(module, :potion_persist) or not is_list(names) or
+         names == [] or not Enum.all?(names, &is_atom/1) or Enum.uniq(names) != names do
+      raise CompileError, "persist expects one nonempty list of unique scalar variable names"
+    end
+
+    Module.put_attribute(module, :potion_persist, names)
+    :ok
+  end
+
+  @doc "An alternative sheet with the default sheet's exact tile count and naming layout."
+  defmacro tileset(name, options) do
+    module = __CALLER__.module
+    sets = Module.get_attribute(module, :potion_tilesets) || []
+
+    unless is_atom(name) and name != :default and Keyword.keyword?(options) and
+             Keyword.keys(options) == [:from] and is_binary(options[:from]) and
+             not Keyword.has_key?(sets, name) do
+      raise CompileError, "tileset expects a unique name and from: PNG path"
+    end
+
+    path = Path.expand(options[:from], Path.dirname(__CALLER__.file))
+    bytes = path |> Potion.Tiles.read!() |> Enum.join()
+    Module.put_attribute(module, :external_resource, path)
+    Module.put_attribute(module, :potion_tilesets, sets ++ [{name, bytes}])
     :ok
   end
 
@@ -635,6 +668,42 @@ defmodule Potion do
 
         art = Module.get_attribute(env.module, :potion_art) || %{bytes: <<>>, names: %{}}
 
+        sheet = art.bytes
+        variants = Module.get_attribute(env.module, :potion_tilesets) || []
+
+        Enum.each(variants, fn {name, bytes} ->
+          if sheet == <<>> or byte_size(bytes) != byte_size(sheet) do
+            raise CompileError,
+                  "tileset #{inspect(name)} must have the default sheet's tile count"
+          end
+        end)
+
+        initial =
+          Enum.reduce(actors, %{}, fn {_, allocation, _, _}, acc ->
+            Map.merge(acc, allocation.initial)
+          end)
+
+        fields =
+          Enum.map(Module.get_attribute(env.module, :potion_persist) || [], fn name ->
+            unless Map.has_key?(cells, name) and not Map.has_key?(arrays, name) and
+                     is_integer(initial[name]) do
+              raise CompileError,
+                    "persist variable #{inspect(name)} must be a declared scalar byte"
+            end
+
+            {name, cells[name], initial[name]}
+          end)
+
+        persistence = Potion.Persistence.program(fields)
+        # Install every actor before the first one can load another actor's fields.
+        startup =
+          if fields == [],
+            do: [],
+            else:
+              Enum.flat_map(actors, fn {_, allocation, _, _} ->
+                Compiler.initializer(allocation)
+              end)
+
         # Pictures ride behind the sheet's tiles, consecutive by construction:
         # the map records where each one starts and how big it is, and the
         # `picture` statement needs nothing else.
@@ -659,6 +728,20 @@ defmodule Potion do
             {name, compiled_room!(name, ascii, opts, art.names, env)}
           end) ++ canvases
 
+        room_sets =
+          Map.new(rooms(env.module), fn {name, _, opts} ->
+            {opts, _} = opts |> attributes(env) |> Code.eval_quoted([], env)
+            set = Keyword.get(opts, :tileset, :default)
+
+            unless set == :default or Keyword.has_key?(variants, set),
+              do: raise(CompileError, "unknown tileset #{inspect(set)} for room #{inspect(name)}")
+
+            {name, set}
+          end)
+
+        resource_code = Potion.Resources.program(variants, sheet, screens, room_sets)
+        extras = persistence ++ resource_code
+
         songs =
           Enum.map(tunes(env.module), fn {name, notation, opts} ->
             {name, compiled_tune!(name, notation, opts, env)}
@@ -678,7 +761,10 @@ defmodule Potion do
                 rooms: MapSet.new(screens, fn {name, _bytes} -> name end)
             }
 
-            allocation = Map.merge(allocation, characters)
+            allocation =
+              Map.merge(allocation, characters)
+              |> Map.put(:persistent?, fields != [])
+              |> Map.put(:resource_rooms?, variants != [])
 
             fragment =
               case behaviour do
@@ -689,9 +775,15 @@ defmodule Potion do
                   Compiler.compile_machine(states, allocation, routines)
               end
 
-            verify!(fragment, name, art.bytes, songs, screens)
+            verify!(fragment, name, art.bytes, songs, screens, extras, startup)
             fragment
           end)
+
+        program = Runtime.program(fragments, art.bytes, songs, screens, startup) ++ extras
+
+        if byte_size(Assembler.assemble(program, origin: 0x0150)) > 0x8000 - 0x0150 do
+          raise CompileError, "game code and scene resources exceed the 32 KiB cartridge capacity"
+        end
 
         quote do
           @doc """
@@ -706,8 +798,9 @@ defmodule Potion do
               unquote(Macro.escape(fragments)),
               unquote(Macro.escape(art.bytes)),
               unquote(Macro.escape(songs)),
-              unquote(Macro.escape(screens))
-            )
+              unquote(Macro.escape(screens)),
+              unquote(Macro.escape(startup))
+            ) ++ unquote(Macro.escape(extras))
           end
 
           @doc """
@@ -716,9 +809,15 @@ defmodule Potion do
           def rom do
             Potion.ROM.build(program(),
               vblank: :vblank,
-              title: unquote(title(env.module))
+              title: unquote(title(env.module)),
+              battery: unquote(fields != [])
             )
           end
+
+          def save_fields, do: unquote(Macro.escape(fields))
+
+          def resources,
+            do: unquote(Macro.escape(Module.get_attribute(env.module, :external_resource) || []))
 
           @doc """
           Where the game's variables live, in WRAM.
@@ -1255,8 +1354,11 @@ defmodule Potion do
   # rather than on the first call to `rom/0` is the whole benefit of a compiled
   # language: a fragment that is not a program shows up in `mix compile`, not
   # three weeks later on a flashcart.
-  defp verify!(fragment, name, art, songs, screens) do
-    Assembler.assemble(Runtime.program(fragment, art, songs, screens), origin: 0x0150)
+  defp verify!(fragment, name, art, songs, screens, extras, startup) do
+    Assembler.assemble(Runtime.program(fragment, art, songs, screens, startup) ++ extras,
+      origin: 0x0150
+    )
+
     :ok
   rescue
     error in ArgumentError ->

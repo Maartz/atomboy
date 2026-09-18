@@ -324,13 +324,16 @@ defmodule Potion.Runtime do
   illegal opcode thousands of cycles away from its cause.
   """
   @spec program([Assembler.element()], binary(), [{atom(), binary()}]) :: [Assembler.element()]
-  def program(actors, art \\ <<>>, tunes \\ [], rooms \\ [])
+  def program(actors, art \\ <<>>, tunes \\ [], rooms \\ [], startup \\ [])
       when is_list(actors) and is_binary(art) do
     fragments = fragments(actors)
     Enum.each(fragments, &check_actor!/1)
     art!(art)
 
-    init(art) ++
+    Enum.flat_map(init(art), fn
+      {:jp, {:label, :main_loop}} = jump -> startup ++ [jump]
+      instruction -> [instruction]
+    end) ++
       vblank() ++
       read_pad(Enum.any?(List.flatten(fragments), &(&1 == {:ld, :a, {:mem, @pressed_edges}}))) ++
       play_music() ++
