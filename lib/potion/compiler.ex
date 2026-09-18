@@ -656,10 +656,14 @@ defmodule Potion.Compiler do
   # already knows, so it compiles into exactly what a plain cell does.
   defp statement({name, _, []}, allocation, counter)
        when name in [:save_game, :load_game, :new_game] do
-    unless Map.get(allocation, :persistent?, false),
-      do: raise(CompileError, "#{name} requires a module-level persist declaration")
+    if MapSet.member?(allocation.routines, name) do
+      {[{:call, {:label, routine_label(allocation, name)}}], counter}
+    else
+      unless Map.get(allocation, :persistent?, false),
+        do: raise(CompileError, "#{name} requires a module-level persist declaration")
 
-    {[{:call, {:label, :"potion_#{name}"}}], counter}
+      {[{:call, {:label, :"potion_#{name}"}}], counter}
+    end
   end
 
   defp statement({:metasprite, _, [name, opts]} = ast, allocation, counter) do
@@ -1765,10 +1769,15 @@ defmodule Potion.Compiler do
     # Positive byte extents; carry from an endpoint means it is beyond every byte coordinate.
     sizes =
       Enum.flat_map([w, h, ow, oh], fn size ->
-        case size do
-          n when is_integer(n) and n in 1..255 -> []
-          n when is_integer(n) -> raise CompileError, "rectangle dimensions must be 1..255"
-          _ -> load(size, allocation, ast) ++ [{:and, :a, :a}, {:jp, :z, {:label, otherwise}}]
+        case fold(size) do
+          {:ok, n} when n in 1..255 ->
+            []
+
+          {:ok, _} ->
+            raise CompileError, "rectangle dimensions must be 1..255"
+
+          :error ->
+            load(size, allocation, ast) ++ [{:and, :a, :a}, {:jp, :z, {:label, otherwise}}]
         end
       end)
 

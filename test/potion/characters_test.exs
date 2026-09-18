@@ -89,6 +89,7 @@ defmodule Potion.CharactersTest do
   test "malformed declarations and OAM overflow are rejected" do
     for {declarations, body} <- [
           {"pose :p, tiles: []", ""},
+          {"", "if overlapping?(0, 0, -1, 8, 200, 0, 8, 8), do: sprite(0, x: 0, y: 0, tile: 0)"},
           {"pose :p, tiles: [[1], [1, 2]]", ""},
           {"pose :p, tiles: [[:missing]]", ""},
           {"pose :p, tiles: [[1]]; animation :a, frames: [:missing], ticks: 1", ""},

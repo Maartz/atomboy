@@ -46,6 +46,47 @@ defmodule Potion.PersistenceTest do
     assert binary_part(ROM.build(program), 0x147, 3) == <<0, 0, 0>>
   end
 
+  test "explicit routines named like save builtins retain precedence with and without persistence" do
+    for declaration <- ["", "persist [:saved]"] do
+      module = Module.concat(__MODULE__, "Routine#{System.unique_integer([:positive])}")
+
+      Code.compile_string("""
+      defmodule #{inspect(module)} do
+        use Potion
+        #{declaration}
+        defactor :hero do
+          variables saved: 0, loaded: 0, fresh: 0
+          routine :save_game do
+            saved = 3
+          end
+          routine :load_game do
+            loaded = 4
+          end
+          routine :new_game do
+            fresh = 5
+          end
+          every_frame do
+            save_game()
+            load_game()
+            new_game()
+          end
+        end
+      end
+      """)
+
+      rom = module.rom()
+
+      {_, _, ram} =
+        Enum.reduce(1..8, {<<>>, Screen.boot_state(rom), Screen.boot_ram(rom)}, fn _,
+                                                                                   {_, state, ram} ->
+          Screen.frame(state, rom, ram, false)
+        end)
+
+      cells = module.addresses()
+      assert {ram[cells.saved], ram[cells.loaded], ram[cells.fresh]} == {3, 4, 5}
+    end
+  end
+
   defp run(body, fields, battery \\ <<>>) do
     program =
       List.flatten([
