@@ -10,8 +10,8 @@ mix run games/tide.exs
 bin/play games/tide.gb --window
 ```
 
-Or open `games/tide.gb` in Atomboy.app. The game is an ordinary DMG cartridge;
-all gameplay, resource loading and saving run as SM83 instructions inside it.
+The game is an ordinary DMG cartridge: gameplay, resource loading and saving
+run as SM83 instructions inside it.
 
 | Game control | Terminal / wx default | Action |
 |---|---|---|
@@ -53,6 +53,21 @@ slower. `room_loaded = 255` deliberately re-enters the current room, resetting i
 transient enemy and redrawing its resources without removing collected items.
 The watch reads the same named cells that the cartridge uses.
 
+Saving a compatible source edit or one of the three PNG sheets reloads it at the
+actor scheduler's next safe pause. Positions, health and collected items survive;
+the loaded room's graphics and ROM pointers are refreshed. Try changing the
+guardian's `enemy_x = enemy_x - 1` step to `enemy_x = enemy_x - 2`, or editing the
+temple PNG while standing in the hall. Changing a variable's initial value does
+not overwrite its current value: use the listener for that.
+
+Adding/reordering variables, changing actor/state topology, tile-name layout,
+save fields, songs, or room names requires restarting the live session. The
+status line explains rejected edits and the running game keeps its last accepted
+cartridge. Code, map content and same-layout PNG edits are the supported live
+path. Rewind history is cleared when a new cartridge is installed, and old live
+save states are refused after the ROM changes. Battery progression is separate
+and continues to work.
+
 ## Where the game lives
 
 - [Game source](../games/tide.exs): rooms, character poses, animations, music,
@@ -77,3 +92,8 @@ is separate from the emulator tests.
 
 Run the game checks with `mix test test/potion/adventure_test.exs`. They also
 write actual rendered PNGs under `tmp/Potion.AdventureTest/` for inspection.
+
+The source-based wx launch above was exercised for 120 frames with a rendered
+title capture. The older `burrito_out/Atomboy.app` bundle dated August 9 opened a
+black window during this validation; use the source command above for this
+checkout. That packaged application's UI has not been validated with Tidebound.

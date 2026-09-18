@@ -88,6 +88,11 @@ defmodule Potion.AdventureTest do
     assert value(game, :room_id) == 1
     assert value(game, :door_open) == 0
 
+    # The temple's interior pillar occupies x=24..39, y=40..47. The
+    # character's feet stop below it, away from the outer movement clamps.
+    game = poke(game, x: 24, y: 56) |> step(40, [:up])
+    assert value(game, :y) == 40
+
     game = poke(game, sword: 1, x: 80, y: 68, facing: 2) |> step(4) |> step(30, [:a])
     assert value(game, :attack) == 0
     game = step(game, 4) |> step(4, [:a])
@@ -106,6 +111,13 @@ defmodule Potion.AdventureTest do
         invincible: 60
       )
       |> step(8, [:a])
+
+    assert value(game, :enemy_health) == 2
+
+    game =
+      poke(game, attack: 0, enemy_x: 120, enemy_y: 68, enemy_tick: 0)
+      |> step(4)
+      |> press(:a)
 
     assert value(game, :enemy_health) == 2
 
