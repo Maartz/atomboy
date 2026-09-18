@@ -66,7 +66,8 @@ status line explains rejected edits and the running game keeps its last accepted
 cartridge. Code, map content and same-layout PNG edits are the supported live
 path. Rewind history is cleared when a new cartridge is installed, and old live
 save states are refused after the ROM changes. Battery progression is separate
-and continues to work.
+and continues to work. Movie recording/replay defers reloads until the movie
+ends; finish a pending reload before starting a movie.
 
 ## Where the game lives
 
@@ -92,6 +93,11 @@ is separate from the emulator tests.
 
 Run the game checks with `mix test test/potion/adventure_test.exs`. They also
 write actual rendered PNGs under `tmp/Potion.AdventureTest/` for inspection.
+
+Acceptance on September 18, 2026: `mix test --include blargg` passed 1,271 tests
+and 9 doctests with no exclusions, including the DMG/CGB acid2 frames. The game
+test reaches the ending through joypad input and restores battery progression;
+the live tests change running behavior and PNG graphics while preserving state.
 
 The source-based wx launch above was exercised for 120 frames with a rendered
 title capture. The older `burrito_out/Atomboy.app` bundle dated August 9 opened a
