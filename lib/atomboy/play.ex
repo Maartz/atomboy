@@ -416,13 +416,16 @@ defmodule Atomboy.Play do
   # whole reason this returns the old context on an error rather than stopping:
   # a typo mid-edit should cost a note in the status line, not the game state
   # that took a minute to reach.
-  defp reload(%{pending_reload: pending} = ctx) when pending != nil, do: ctx
+  @doc false
+  def reload(%{movie: movie} = ctx) when movie != nil, do: ctx
 
-  defp reload(%{reload: nil} = ctx), do: ctx
+  def reload(%{pending_reload: pending} = ctx) when pending != nil, do: ctx
 
-  defp reload(%{frame: n, reload_mark: mark} = ctx) when n - mark < 15, do: ctx
+  def reload(%{reload: nil} = ctx), do: ctx
 
-  defp reload(ctx) do
+  def reload(%{frame: n, reload_mark: mark} = ctx) when n - mark < 15, do: ctx
+
+  def reload(ctx) do
     ctx = %{ctx | reload_mark: ctx.frame}
 
     case ctx.reload.() do
@@ -430,6 +433,16 @@ defmodule Atomboy.Play do
       {:error, message} -> %{ctx | note: {"× " <> first_line(message), 240}}
       :unchanged -> ctx
     end
+  end
+
+  @doc false
+  def finish_reload(ctx, rom, pending) do
+    ctx =
+      if Map.get(ctx, :pending_reload) && pending == nil,
+        do: %{ctx | note: {"reloaded", 90}, history: []},
+        else: ctx
+
+    ctx |> Map.put(:rom, rom) |> Map.put(:pending_reload, pending)
   end
 
   defp first_line(message) do
@@ -614,12 +627,7 @@ defmodule Atomboy.Play do
           reraise e, __STACKTRACE__
       end
 
-    ctx =
-      if Map.get(ctx, :pending_reload) && pending == nil,
-        do: %{ctx | note: {"reloaded", 90}},
-        else: ctx
-
-    ctx = ctx |> Map.put(:rom, rom) |> Map.put(:pending_reload, pending)
+    ctx = finish_reload(ctx, rom, pending)
 
     # During turbo the audio port is closed: sound/3 discards the triggers
     # without pushing anything.
@@ -910,7 +918,12 @@ defmodule Atomboy.Play do
   bytes no track can promise to deal again.
   """
   @spec start_recording(map(), keyword()) :: map()
-  def start_recording(ctx, opts \\ []) do
+  def start_recording(ctx, opts \\ [])
+
+  def start_recording(%{pending_reload: pending} = ctx, _opts) when pending != nil,
+    do: %{ctx | note: {"wait for the pending cartridge reload", 120}}
+
+  def start_recording(ctx, opts) do
     if linked?(ctx) do
       refused(ctx, "recording")
     else
@@ -946,6 +959,9 @@ defmodule Atomboy.Play do
   Refused while the link cable is plugged, for the reason recording is.
   """
   @spec start_replay(map(), Movie.t()) :: map()
+  def start_replay(%{pending_reload: pending} = ctx, _movie) when pending != nil,
+    do: %{ctx | note: {"wait for the pending cartridge reload", 120}}
+
   def start_replay(ctx, %Movie{} = movie) do
     cond do
       linked?(ctx) ->
@@ -1143,10 +1159,15 @@ defmodule Atomboy.Play do
   # library ops: a stamp written by one front-end and read by the other has
   # to come from one implementation, or a saved state means two things.
   @spec stamp(map(), map()) :: map()
-  def stamp(%{movie: {:recording, movie}, take: take} = _ctx, ram) when take != nil,
+  def stamp(ctx, ram) do
+    ram = if Map.get(ctx, :reload), do: Map.put(ram, :live_rom, :erlang.md5(ctx.rom)), else: ram
+    movie_stamp(ctx, ram)
+  end
+
+  defp movie_stamp(%{movie: {:recording, movie}, take: take}, ram) when take != nil,
     do: Map.put(ram, @stamp_key, {take, Movie.frames(movie)})
 
-  def stamp(_ctx, ram), do: ram
+  defp movie_stamp(_ctx, ram), do: ram
 
   # Every way back into a frozen machine comes through here — the keyboard's
   # `r`, the menu's LOAD, a pull off the rewind ring, the shell's load op.
@@ -1159,6 +1180,16 @@ defmodule Atomboy.Play do
   @doc false
   @spec restore(map(), {struct(), map(), struct()}, String.t()) :: {:ok, map()} | :refused
   def restore(ctx, {state, ram, apu}, said) do
+    expected = if Map.get(ctx, :reload) || Map.has_key?(ram, :live_rom), do: :erlang.md5(ctx.rom)
+
+    if expected != Map.get(ram, :live_rom) do
+      :refused
+    else
+      restore_matching(ctx, {state, Map.delete(ram, :live_rom), apu}, said)
+    end
+  end
+
+  defp restore_matching(ctx, {state, ram, apu}, said) do
     {stamp, ram} = unstamp(ram)
 
     case origin(ctx, stamp) do
@@ -1227,6 +1258,9 @@ defmodule Atomboy.Play do
   # A machine from outside the take, turned away at the door: installing it
   # would put the console somewhere the track cannot reach, and every frame
   # recorded after that would be a lie.
+  defp refuse(%{reload: reload} = ctx) when reload != nil,
+    do: %{ctx | note: {"state belongs to another cartridge or take", 180}}
+
   defp refuse(ctx), do: %{ctx | note: {"foreign state — refused while recording", 180}}
 
   # The actions chosen in the menu take the same paths as the direct

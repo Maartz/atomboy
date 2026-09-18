@@ -78,7 +78,9 @@ defmodule Potion.Live do
         else
           {label, ^old} = Enum.find(before.labels, fn {_, address} -> address == old end)
           target = Map.fetch!(after_.labels, label)
-          ram |> put_word(base, target) |> put_word(cursor, word(ram, cursor) + target - old)
+          position = word(ram, cursor)
+          position = if position == 0, do: 0, else: position + target - old
+          ram |> put_word(base, target) |> put_word(cursor, position)
         end
       end
     )

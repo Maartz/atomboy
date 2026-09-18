@@ -345,6 +345,64 @@ defmodule Atomboy.LiveTest do
     assert ram[cells.enemy_x] < old_x
   end
 
+  test "relocating a remembered song preserves a silenced voice" do
+    {cursor, base, _} = Potion.Runtime.music_cells()
+    before = %{labels: %{main_loop: 100, potion_tune_song: 1000}, rooms: [], art: <<>>}
+    after_ = %{before | labels: %{main_loop: 120, potion_tune_song: 1020}}
+    pending = %{before: before, after: after_, rom: <<1>>}
+    state = %{Atomboy.Screen.boot_state() | pc: 101, sp: 0xDFFF, halted: true}
+    ram = %{base => 232, (base + 1) => 3, cursor => 0, (cursor + 1) => 0}
+    {_, ram, <<1>>, nil} = Potion.Live.apply_pending(state, ram, <<0>>, pending)
+    assert ram[base] + 256 * ram[base + 1] == 1020
+    assert ram[cursor] == 0 and ram[cursor + 1] == 0
+  end
+
+  test "installed reload clears rewind and refuses snapshots from the prior ROM" do
+    ctx = %{
+      rom: <<0>>,
+      reload: fn -> :unchanged end,
+      pending_reload: nil,
+      note: nil,
+      history: [:old_frame],
+      movie: nil,
+      state: Atomboy.Screen.boot_state(),
+      ram: %{},
+      apu: %Atomboy.APU{}
+    }
+
+    snapshot = {ctx.state, Atomboy.Play.stamp(ctx, ctx.ram), ctx.apu}
+    assert {:ok, _} = Atomboy.Play.restore(ctx, snapshot, "loaded")
+    assert Atomboy.Play.finish_reload(ctx, ctx.rom, nil).history == [:old_frame]
+    pending_ctx = %{ctx | pending_reload: %{rom: <<1>>}}
+
+    assert Atomboy.Play.finish_reload(pending_ctx, ctx.rom, pending_ctx.pending_reload).history ==
+             [:old_frame]
+
+    installed = Atomboy.Play.finish_reload(pending_ctx, <<1>>, nil)
+    assert installed.history == []
+    assert Atomboy.Play.restore(installed, snapshot, "loaded") == :refused
+    new_snapshot = {ctx.state, Atomboy.Play.stamp(installed, ctx.ram), ctx.apu}
+    assert {:ok, restored} = Atomboy.Play.restore(installed, new_snapshot, "loaded")
+    refute Map.has_key?(restored.ram, :live_rom)
+  end
+
+  test "movies defer cartridge polling and a pending cartridge defers movie start" do
+    ctx = %{
+      movie: {:recording, :fixture},
+      reload: fn -> flunk("polled during movie") end,
+      pending_reload: nil,
+      note: nil
+    }
+
+    assert Atomboy.Play.reload(ctx) == ctx
+    replaying = %{ctx | movie: {:replaying, :fixture, 0}}
+    assert Atomboy.Play.reload(replaying) == replaying
+    pending = %{ctx | movie: nil, pending_reload: %{rom: <<1>>}}
+    assert %{movie: nil, note: {message, _}} = Atomboy.Play.start_recording(pending)
+    assert message =~ "pending cartridge reload"
+    assert %{movie: nil, note: {^message, _}} = Atomboy.Play.start_replay(pending, :fixture)
+  end
+
   defp png(shade) do
     raw = :binary.copy(<<0>> <> :binary.copy(<<shade>>, 8), 8)
 
