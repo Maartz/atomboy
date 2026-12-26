@@ -29,7 +29,7 @@ defmodule Potion.Compiler do
 
   ## The arithmetic
 
-  The v0 compiles three forms of assignment, and nothing else:
+  The plain assignments, and what each one becomes:
 
       x = 5          LD A, 5        / LD (x), A
       x = y          LD A, (y)      / LD (x), A
@@ -41,9 +41,18 @@ defmodule Potion.Compiler do
   is no room to emit one, and a Game Boy game relies on wrapping more often than
   it guards against it.
 
-  Everything else is refused when the host module compiles. `x = x * 2` does not
-  compile because the SM83 has no multiplication; it will become a loop of
-  additions the day the language knows how to write one.
+  The SM83 has no multiplication and no division, so the compiler writes them:
+
+      x = y * 10          unrolled from the factor's bits, into additions
+      h = div(score, 10)  the quotient
+      l = rem(score, 10)  the rest
+      x = random(16)      0..15 -- the bound a power of two, from 2 to 256
+
+  The factor and the divisor are literals from 1 to 255, because the work is done
+  while the module compiles. `x = x * y` is therefore refused, and so is `/`,
+  which is the float division in Elixir: a byte has no halves.
+
+  Everything else is refused when the host module compiles.
 
   ## The sign
 
@@ -59,9 +68,8 @@ defmodule Potion.Compiler do
   arithmetic was already signed — it just had no way to be told so.
 
   What does *not* come for free is ordering. `CP` is an unsigned subtraction and
-  the SM83 has no overflow flag, so `if vx < 0` cannot be spelled without
-  biasing both sides, and no byte is below zero unsigned: it would compile to
-  "never", quietly. So the four ordering comparisons refuse a negative literal,
+  the SM83 has no overflow flag, so a signed ordering cannot be spelled without
+  biasing both sides. So the four ordering comparisons refuse a negative literal,
   and the sign gets its own question instead:
 
       if negative?(vx), do: ...     BIT 7, A / JR Z
@@ -69,15 +77,21 @@ defmodule Potion.Compiler do
   `==` and `!=` take one anyway — equality is equality of bytes, and `0xFF` is
   `0xFF` under either reading.
 
+  Zero is not a negative literal, so `if vx < 0` does compile. No byte is below
+  zero unsigned, so that branch is never taken: `negative?(vx)` is the question
+  to ask.
+
   ## The conditions
 
-  An `if` asks one of three things: a pad key, the sign of a variable, or a
-  variable weighed against a byte.
+  An `if` asks one of four things: a pad key, the sign of a variable, a variable
+  weighed against a byte, or the tile a pixel stands on. `and` and `or` join two
+  of them.
 
       if pressed?(:right), do: x = x + 1
       if negative?(vx), do: x = 0
       if y > 140, do: y = 0
       if going_down == 1, do: y = y + 2, else: y = y - 2
+      if touching?(:wall, x, y), do: x = x - 1
 
   The six comparisons are `==`, `!=`, `<`, `>`, `<=` and `>=`, with the variable
   on the left and, on the right, a literal or another variable.

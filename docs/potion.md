@@ -57,6 +57,15 @@ Statements inside a frame: assignment, `if`, `sprite`, `background`, `text`,
 `show`, `picture`, `scroll`, `become`, `fade`, `beep`, `noise`, `play`,
 `silence`.
 
+Arithmetic: `+`, `-`, `*` by a literal, `div` and `rem` by a literal, and
+`random`. The console has neither multiplication nor division, so the compiler
+makes them out of additions, shifts and a small routine. `/` is refused, because
+a byte has no halves.
+
+Questions: `==`, `!=`, `<`, `>`, `<=`, `>=`, `pressed?`, `negative?` and
+`touching?`, joined by `and` or `or`. Comparisons are unsigned, so ask
+`negative?(vx)` and not `vx < 0`, which is never true.
+
 Every one of them was asked for by a game rather than designed in advance —
 `and` after a collision needed three nested ifs to ask one question, absolute
 jumps after that same block overran the 127 bytes a relative jump reaches,
@@ -110,6 +119,14 @@ cartridge without restarting. The ball keeps its position, the score its count,
 and what you changed is different on the next frame — the trick GOAL played on
 the PlayStation, which cost six lines here because `Screen.frame/4` already
 takes the ROM as an argument every frame.
+
+The status line shows the game's variables by name, live; `w` switches it with
+the help. And `:` opens a listener: type `x = 20`, Enter, and the game reads the
+new value on its next frame. `x` alone reads it back.
+
+Adding, removing or reordering `variables` moves them in memory, so that change
+is not picked up: the running game carries on and the status line asks for a
+restart.
 
 ## The two deep dives
 

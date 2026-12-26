@@ -29,17 +29,18 @@ defmodule Pong do
 end
 ```
 
-`use Potion` imports seven words — `defactor`, `variables`, `every_frame`,
-`tiles`, `state`, `on_enter`, `routine` — and registers a `@before_compile`
-hook. Nothing else about the module is special, and `Pong` is a perfectly
+`use Potion` imports the declarations — `defactor`, `variables`, `every_frame`,
+`tiles`, `state`, `on_enter`, `routine`, `room`, `music`, `picture`, `screen` —
+and registers a `@before_compile` hook. Nothing else about the module is special, and `Pong` is a perfectly
 ordinary Elixir module that happens to have `rom/0` on it when the compiler is
 done.
 
-Those seven are the only ones imported, and the reason is stage 2: everything
+Those words are the only ones imported, and the reason is stage 2: everything
 else a game writes — `sprite`, `background`, `text`, `become`, `fade`,
 `pressed?`, and a call to one of the actor's own routines — is never expanded,
-so it needs no definition to import. The seven exist as functions purely so that
-writing one in the wrong place says so.
+so it needs no definition to import. `variables`, `every_frame`, `state`,
+`on_enter` and `routine` exist as macros purely so that writing one in the wrong
+place says so.
 
 ## 2. The tree, unexpanded
 
@@ -262,11 +263,18 @@ since the beginning.
 
 ## When it refuses
 
-At `mix compile`, always. `x = x * 2` does not compile, because the SM83 has no
-multiplication and there is nothing honest to emit. `if vx < 0` does not compile,
-because `CP` is an unsigned subtraction and no byte is below zero that way — it
-would be a branch never taken, silently. A tile name that was never drawn does
-not compile, and the message lists the ones that were.
+At `mix compile`, always. `x = x / 2` does not compile, because `/` is the float
+division in Elixir and a byte has no halves: the message sends you to `div` and
+`rem`. `x = x * y` does not compile either. The SM83 has no multiplication, so
+`x * 10` is unrolled into additions while the module compiles, and for that the
+factor has to be a literal. `if vx < -1` does not compile, because `CP` is an
+unsigned subtraction: it would compare with 255 and answer another question. A
+tile name that was never drawn does not compile, and the message lists the ones
+that were.
+
+One trap is left, and it is zero. `if vx < 0` compiles, and no byte is below
+zero, so the branch is never taken. The sign has its own question:
+`if negative?(vx)`.
 
 A ROM that compiles is a ROM every line of which exists in SM83. That is the
 whole of the guarantee, and it is worth more than it sounds: there is no such

@@ -26,9 +26,7 @@ defmodule Potion do
           variables x: 80, y: 72
 
           every_frame do
-            if negative?(vx), do: vx = 1       is the sign bit set
-
-      if pressed?(:right), do: x = x + 1
+            if pressed?(:right), do: x = x + 1
             if pressed?(:left), do: x = x - 1
             if pressed?(:up), do: y = y - 1
             if pressed?(:down), do: y = y + 1
@@ -65,9 +63,9 @@ defmodule Potion do
   the cost, sooner or later, of a frame lost to emulating semantics that do not
   apply.
 
-  What does not translate is refused, and refused **at compile time**: `x = x *
+  What does not translate is refused, and refused **at compile time**: `x = x /
   2` makes `mix compile` fail with a `Potion.CompileError` that shows the
-  rejected AST and lists what the v0 can do. A ROM that compiles is a ROM every
+  rejected line and says what to write instead. A ROM that compiles is a ROM every
   line of which exists in SM83.
 
   ## The lineage
